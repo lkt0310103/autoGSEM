@@ -2,6 +2,9 @@
 
 Fixes from the first real run (39 files: BBJ, KoGES, TPMI).
 
+* `.bgz` files are now read correctly on Windows: the temporary `.gz` alias
+  is a copy there, because Windows reports a symlink's size as 0 and
+  `fread()` then saw an empty file.
 * `TPMI_SAIGE` profile now matches TPMI quantitative-trait files too
   (`N`, `AF_Allele2`, no `N_case` / `N_ctrl`); trait type follows from the
   presence of case/control columns.

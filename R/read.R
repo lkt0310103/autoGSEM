@@ -94,11 +94,22 @@ read_sumstats <- function(file, dict = gsem_dictionary(), col_map = NULL,
 }
 
 # fread only recognises .gz/.bz2; give bgzip files a .gz alias.
+# A symlink is cheap, but on Windows file.info() reports the link's own size
+# (0), so fread() treats it as an empty file: copy there, and fall back to a
+# copy anywhere the link does not report the original file's size.
 fread_path <- function(file) {
   if (!grepl("\\.bgz$", file, ignore.case = TRUE)) return(file)
   alias <- tempfile(fileext = ".gz")
-  ok <- suppressWarnings(file.symlink(normalizePath(file), alias))
-  if (!ok) file.copy(file, alias)
+  linked <- .Platform$OS.type != "windows" &&
+    isTRUE(suppressWarnings(file.symlink(normalizePath(file), alias))) &&
+    isTRUE(file.size(alias) == file.size(file))
+  if (!linked) {
+    unlink(alias)
+    if (!file.copy(file, alias)) {
+      stop("Could not create a .gz copy of ", file, " in tempdir().",
+           call. = FALSE)
+    }
+  }
   alias
 }
 
