@@ -1,0 +1,38 @@
+Package: autoGSEM
+Type: Package
+Title: Automated Harmonisation of GWAS Summary Statistics for Genomic SEM
+Version: 0.0.0.9003
+Authors@R:
+    person("Kuan Ting", "Li", email = "lkt0310103@gmail.com", role = c("aut", "cre"))
+Description: Reads GWAS summary statistics in heterogeneous formats, detects
+    column roles (SNP, alleles, effect, standard error, P value, sample size,
+    allele frequency, imputation quality) from a dictionary of known column
+    names plus conservative keyword rules, standardises and quality-controls
+    the data, and passes the cleaned files to 'GenomicSEM' munge() and ldsc()
+    to estimate SNP heritability (h2) and genetic correlations (rg) from a
+    vector of file names or a single folder.
+License: MIT + file LICENSE
+Encoding: UTF-8
+Roxygen: list(markdown = TRUE)
+RoxygenNote: 7.3.1
+Depends:
+    R (>= 4.1.0)
+Imports:
+    data.table,
+    stats,
+    utils
+Suggests:
+    GenomicSEM,
+    R.utils,
+    readxl,
+    writexl,
+    covr,
+    knitr,
+    rmarkdown,
+    testthat (>= 3.1.7)
+Remotes:
+    GenomicSEM/GenomicSEM
+Config/testthat/edition: 3
+VignetteBuilder: knitr
+URL: https://github.com/lkt0310103/autoGSEM
+BugReports: https://github.com/lkt0310103/autoGSEM/issues

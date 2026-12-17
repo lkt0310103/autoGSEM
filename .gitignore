@@ -1,0 +1,9 @@
+.Rproj.user
+.Rhistory
+.RData
+inst/doc
+docs
+*.tar.gz
+autoGSEM.Rcheck/
+coverage.html
+lib/

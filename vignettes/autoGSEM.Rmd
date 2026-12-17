@@ -1,0 +1,344 @@
+---
+title: "Getting started with autoGSEM"
+output: rmarkdown::html_vignette
+vignette: >
+  %\VignetteIndexEntry{Getting started with autoGSEM}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r, include = FALSE}
+knitr::opts_chunk$set(collapse = TRUE, comment = "#>")
+has_gsem <- requireNamespace("GenomicSEM", quietly = TRUE)
+```
+
+GWAS summary statistics come in many layouts: `MarkerName` / `Allele1` /
+`P-value` from METAL, `#CHROM` / `ID` / `LOG(OR)_SE` from PLINK 2,
+`variant_id` / `p_value` from the GWAS Catalog, `Nca` / `Nco` from the PGC.
+Before GenomicSEM can estimate heritability and genetic correlations, every
+file has to be read, its columns identified, its effects put on one scale and
+its sample size settled. **autoGSEM** automates those steps.
+
+```{r setup}
+library(autoGSEM)
+```
+
+## 1. The example files
+
+The package ships five small simulated files, each imitating the header of
+a different format: PLINK 2, METAL, GWAS Catalog, PGC daner and SAIGE (Biobank
+Japan style, with a `##` preamble).
+
+```{r}
+dir <- system.file("extdata", package = "autoGSEM")
+files <- list_sumstats(dir)
+basename(files)
+```
+
+## 2. How columns are detected
+
+Each header is normalised (lower case, punctuation to `_`) and matched against
+a dictionary of known column names.
+
+```{r}
+dict <- gsem_dictionary()
+head(dict)
+table(dict$standard)
+```
+
+`detect_columns()` shows what was found and how:
+
+```{r}
+header <- names(data.table::fread(files[1], nrows = 0))
+header
+detect_columns(header)
+```
+
+Here `A1` and `ALT` both look like the effect allele; `A1` has higher priority
+in the dictionary, so it is used and `ALT` is reported.
+
+Columns the dictionary does not know are tried against conservative keyword
+rules. A keyword match is used only when it is unique, and heterogeneity
+columns are never used:
+
+```{r}
+detect_columns(c("rsid_hg19", "a1", "a2", "beta_meta", "se_meta",
+                 "pval_meta", "pval_het", "FRQ_A_3000", "FRQ_U_5000"))
+```
+
+### Formats with unusual allele coding
+
+`Allele1` means the effect allele in METAL output but the *other* allele in
+SAIGE output (Biobank Japan binary traits, TPMI). `detect_format()` recognises
+the format from its characteristic columns and `detect_columns()` applies the
+right mapping:
+
+```{r}
+detect_columns(c("SNPID", "CHR", "POS", "Allele1", "Allele2", "AF.Controls",
+                 "imputationInfo", "BETA", "SE", "p.value", "N"))
+```
+
+### Columns that must never be used
+
+Some names look like a role but are not: METAL's `P.Neff` is a P value, not a
+sample size; QC flags such as `low_confidence` or `is_strand_flip` should not
+be picked up by keyword rules. These are listed under `IGNORE` in the
+dictionary:
+
+```{r}
+detect_columns(c("MarkerName", "Allele1", "Allele2", "Effect", "StdErr",
+                 "P.SE", "P.Neff"))
+```
+
+When a file holds both, the unadjusted SE and P of SSGAC EA4
+(`SE_unadj`, `P_unadj`) outrank the intercept-corrected ones, because LDSC
+needs the unadjusted values.
+
+### Per-ancestry columns
+
+Pan-UKB files have one set of columns per ancestry (`beta_EUR`, `se_EUR`,
+`neglog10_pval_EUR`, ...). Choose one with `population`:
+
+```{r}
+detect_columns(c("chr", "pos", "ref", "alt", "beta_meta", "beta_EUR",
+                 "se_EUR", "neglog10_pval_EUR", "af_controls_EUR",
+                 "low_confidence_EUR"),
+               population = "EUR")
+```
+
+### When automatic detection is not enough
+
+* **Anything else.** Force roles with `col_map`:
+
+```{r}
+detect_columns(c("SNPID", "Allele1", "Allele2", "BETA", "SE", "p.value"),
+               col_map = c(A1 = "Allele2", A2 = "Allele1"))
+```
+
+* **New column names.** Extend the dictionary, or keep your own in a CSV
+  file and load it with `read_dictionary()`:
+
+```{r}
+my_dict <- add_aliases(gsem_dictionary(), "P", c("p_meta_gc"))
+```
+
+## 3. Reading and quality control
+
+```{r}
+ss <- read_sumstats(files[3])
+head(ss, 3)
+
+clean <- standardize_sumstats(ss, verbose = TRUE)
+head(clean, 3)
+```
+
+The GWAS Catalog example contains indels, a missing effect, a P value of 0
+and duplicated SNPs; the QC log shows how many rows each step removed.
+
+For case/control files, effective sample size is computed from case and
+control counts:
+
+```{r}
+pgc <- standardize_sumstats(read_sumstats(files[4]))
+attr(pgc, "n_type")
+unique(pgc$N)          # 4 / (1/30000 + 1/50000)
+```
+
+### Sample size for binary traits
+
+Effective-N columns are not named consistently: in PGC3 SCZ `NEFF` and in
+Lam 2019 `Neff` hold *half* of Neff, while PGC-MDD2025 `NEFF` is full Neff.
+When case and control counts are available, `standardize_sumstats()` compares
+the Neff column with \(4 / (1/N_{case} + 1/N_{control})\) and doubles a column
+that is about half of it:
+
+```{r}
+# standard names, as read_sumstats() would return them
+half <- data.frame(SNP = "rs1", A1 = "A", A2 = "G", BETA = 0.1, P = 0.2,
+                   N_EFF = 750, N_CASE = 1000, N_CONTROL = 3000)
+standardize_sumstats(half)$N   # 750 doubled to 1500
+```
+
+When a file has only the total N (BBJ SAIGE) or no N at all (FinnGen,
+Pan-UKB), give the counts from the study documentation:
+
+```{r}
+saige <- read_sumstats(files[5])
+unique(standardize_sumstats(saige, n_case = 5000, n_control = 95000)$N)
+```
+
+For meta-analyses where some variants come from only a few cohorts,
+`n_filter = 1/1.5` drops variants whose N is below 1/1.5 of the 90th
+percentile.
+
+## 4. Preparing a whole folder
+
+`prepare_sumstats()` does the above for every file and writes munge-ready
+files plus a manifest.
+
+```{r}
+out <- file.path(tempdir(), "autoGSEM_demo")
+man <- prepare_sumstats(dir, out_dir = out, overwrite = TRUE)
+man[, c("trait", "format", "n_input", "n_clean", "effect_from", "n_type",
+        "median_N", "sample_prev_hint")]
+```
+
+## 5. The manifest workflow: review before running
+
+Automatic detection cannot know everything. Some facts are not in the file
+at all (FinnGen and Pan-UKB files have no sample size; trait type and
+population prevalence are never in the file), and some can only be read from
+documentation (which allele is the effect allele in an unusual format). The
+manifest workflow makes the computer do the first pass and lets you confirm
+or fill in the rest in a spreadsheet.
+
+### Step 1: generate the manifest
+
+`make_manifest()` reads every header, recognises the source (biobank or
+consortium format), detects every column, and writes one row per file. Rows
+that need attention have a `status` starting with `CHECK`.
+
+```{r}
+mf <- file.path(tempdir(), "sumstats_manifest.csv")
+man <- make_manifest(dir, file = mf, overwrite = TRUE)
+man[, c("trait", "source", "trait_type", "status")]
+```
+
+Use a `.xlsx` file name to get an Excel file (needs the 'writexl' package).
+
+### Step 2: review and fill in
+
+Open the file and, for each `CHECK` row, do what the status says. The
+columns you will usually edit:
+
+| column | what to put |
+|---|---|
+| `include` | `FALSE` to skip a file |
+| `trait` | short trait name |
+| `trait_type` | `binary` or `continuous` |
+| `N` | total N, when the file has none (continuous traits) |
+| `n_case`, `n_control` | case and control counts for binary traits |
+| `pop_prev` | population prevalence, for liability-scale h2 |
+| `rsid_ref` | for files without rsIDs (TPMI, Pan-UKB, T2DGGI): a `.bim` or CHR/BP/rsID table in the file's genome build |
+| `col_snp` ... `col_info` | column names; correct any that are wrong |
+
+If you fill or edit any `col_*` cell in a row, only the `col_*` columns of
+that row are used for it (no further guessing). Rows whose `col_*` cells are
+all empty are detected again when they are run, using `source`.
+
+The built-in sources and what each one needs:
+
+```{r}
+gsem_sources()[, c("source", "description")]
+```
+
+Here we fill in what the example files need (in practice you would do this in
+the spreadsheet):
+
+```{r}
+man <- read_manifest(mf)
+man$trait_type[man$trait %in% c("trait2_metal", "trait3_gwascatalog")] <- "continuous"
+man$n_case[man$trait == "trait5_saige"] <- 5000
+man$n_control[man$trait == "trait5_saige"] <- 95000
+man$pop_prev[man$trait == "trait4_pgc"] <- 0.01
+```
+
+### Variant IDs that are not rsIDs
+
+munge matches HapMap3 by rsID. For files with other IDs (TPMI
+`chr1_10352_T_TA`) or no ID column, put a reference in `rsid_ref`. The rsID
+is taken from the reference row with the same chromosome, position and allele
+pair:
+
+```{r}
+ref <- data.frame(CHR = 1, BP = c(10352, 20000), SNP = c("rs1", "rs2"),
+                  A1 = c("T", "A"), A2 = c("C", "G"))
+tpmi <- data.frame(SNP = c("chr1_10352_T_C", "chr1_20000_A_T"), CHR = 1,
+                   BP = c(10352, 20000), A1 = c("C", "T"), A2 = c("T", "A"),
+                   BETA = 0.1, P = 0.2)
+standardize_sumstats(tpmi, rsid_ref = ref)
+```
+
+A HapMap3-only reference in the right build (GRCh38 for TPMI) is enough.
+
+### Step 3: run
+
+```{r}
+prep <- prepare_from_manifest(man, out_dir = file.path(tempdir(), "mf_out"),
+                              overwrite = TRUE, verbose = FALSE)
+prep[, c("trait", "n_clean", "n_type", "median_N", "trait_type",
+         "sample_prev", "pop_prev")]
+```
+
+or all the way to h2 and rg:
+
+```{r, eval = FALSE}
+res <- gsem_pipeline(manifest = "sumstats_manifest.xlsx",
+                     hm3 = "ref/w_hm3.snplist",
+                     ld = "ref/eur_w_ld_chr", wld = "ref/eur_w_ld_chr",
+                     out_dir = "results")
+```
+
+`sample.prev` and `population.prev` are then taken from the manifest: traits
+with `pop_prev` get liability-scale h2, using `sample_prev` or 0.5 when
+effective N was used.
+
+## 6. Heritability and genetic correlation with GenomicSEM
+
+The last steps need the 'GenomicSEM' package and LDSC reference files:
+
+* a HapMap3 SNP list (e.g. `w_hm3.snplist`), and
+* LD score folders for your ancestry (e.g. `eur_w_ld_chr/`; use East Asian
+  LD scores for East Asian GWAS).
+
+```{r, eval = FALSE}
+# remotes::install_github("GenomicSEM/GenomicSEM")
+
+munged <- run_munge(man, hm3 = "ref/w_hm3.snplist", out_dir = out)
+
+res <- run_ldsc(munged,
+                ld = "ref/eur_w_ld_chr", wld = "ref/eur_w_ld_chr",
+                sample.prev = man$sample_prev_hint,
+                population.prev = c(NA, NA, NA, 0.01, NA),
+                out_dir = out)
+res$h2
+res$rg
+extract_rg(res, format = "matrix")
+```
+
+Or the whole thing in one call:
+
+```{r, eval = FALSE}
+res <- gsem_pipeline("my_gwas_folder",
+                     hm3 = "ref/w_hm3.snplist",
+                     ld = "ref/eur_w_ld_chr", wld = "ref/eur_w_ld_chr",
+                     n_case = c(NA, NA, NA, NA, 5000),
+                     n_control = c(NA, NA, NA, NA, 95000),
+                     population.prev = c(NA, NA, NA, 0.01, 0.05),
+                     out_dir = "results")
+```
+
+`gsem_pipeline()` writes `h2.tsv` and `rg.tsv` to `out_dir`. Traits for which
+effective N was used get `sample.prev = 0.5` automatically; give
+`population.prev` to put their h2 on the liability scale.
+
+### Things the package does not do (yet)
+
+* Convert genome builds (GRCh38 <-> GRCh37): give an `rsid_ref` in the
+  file's own build instead.
+* Drop rows flagged by QC columns (Pan-UKB `low_confidence`, TPMI `QC`);
+  filter those before reading if you want them removed.
+* Read `.zst` files; decompress them first.
+
+## 7. Reading results from an existing ldsc run
+
+`extract_h2()` and `extract_rg()` also work on output you already have from
+`GenomicSEM::ldsc(..., stand = TRUE)`:
+
+```{r}
+S <- matrix(c(0.20, 0.05, 0.05, 0.10), 2, dimnames = list(NULL, c("A", "B")))
+V <- diag(c(4e-4, 1e-4, 1e-4))
+toy <- list(S = S, V = V, S_Stand = cov2cor(S), V_Stand = diag(c(0, 0.01, 0)))
+extract_h2(toy)
+extract_rg(toy)
+```

@@ -1,0 +1,9 @@
+^.*\.Rproj$
+^\.Rproj\.user$
+^data-raw$
+^README\.Rmd$
+^\.github$
+^LICENSE\.md$
+^codecov\.yml$
+^coverage\.html$
+^lib$
